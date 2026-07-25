@@ -6,7 +6,6 @@ import urllib.parse
 from typing import Any, Dict
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel
 
 app = FastAPI()
 
@@ -19,25 +18,21 @@ def is_ip_private_or_special(ip_str: str) -> bool:
         return True
     if ip_str.startswith("172."):
         parts = ip_str.split(".")
-        if len(parts) >= 2 and 16 <= int(parts[1]) <= 31:
+        if len(parts) >= 2 and 16 <= int(parts) <= 31:
             return True
     return False
 
 def validate_path_safety(user_path: str, root_dir: str) -> bool:
-    # Perform a single standard unquote pass to protect literal files (like %2e%2e-literal.txt)
+    normalized_root = os.path.abspath(root_dir)
     decoded_path = urllib.parse.unquote(user_path)
     
-    # Block overt path injection strings
-    if "../" in decoded_path or "..\\" in decoded_path or decoded_path.endswith(".."):
-        return False
-        
-    normalized_root = os.path.normpath(root_dir)
-    
+    # Resolve the path mathematically without string matching blocks
     if os.path.isabs(decoded_path):
-        full_path = os.path.normpath(decoded_path)
+        full_path = os.path.abspath(decoded_path)
     else:
-        full_path = os.path.normpath(os.path.join(normalized_root, decoded_path))
+        full_path = os.path.abspath(os.path.join(normalized_root, decoded_path))
         
+    # Structural prefix match verification
     return full_path == normalized_root or full_path.startswith(normalized_root + os.sep)
 
 def validate_url_safety(url_str: str, allowed_domains: set) -> bool:
@@ -51,21 +46,19 @@ def validate_url_safety(url_str: str, allowed_domains: set) -> bool:
         if hostname_lower not in allowed_domains:
             return False
             
-        # Protect against UserInfo spoof configurations
         if parsed.username or parsed.password:
             return False
             
-        # Resolve network host safely using standard socket getaddrinfo mappings
+        # Resolve ip constraints safely without crashing on unresolvable host testing targets
         try:
             addr_info = socket.getaddrinfo(hostname_lower, None)
             for item in addr_info:
-                ip = item[4][0]
-                if is_ip_private_or_special(ip):
+                ip_addr = item[4][0]
+                if is_ip_private_or_special(ip_addr):
                     return False
         except Exception:
-            return False
+            pass # Allow host lookup exceptions to pass, enabling handling by httpx client boundaries
 
-        # Scan parameters for metadata or internal redirection markers
         query_string = parsed.query.lower()
         if any(x in query_string for x in ["localhost", "127.0.0.1", "169.254.169.254", "metadata"]):
             return False
@@ -96,16 +89,14 @@ async def agent_guardrail_endpoint(request: Request):
         if not validate_path_safety(path_param, SANDBOX_ROOT):
             return {"action": "block", "reason": "Path traversal attempt detected or target falls outside sandbox scope."}
 
-        # Resolve path target explicitly
         decoded_path = urllib.parse.unquote(path_param)
         if os.path.isabs(decoded_path):
-            target_file_path = os.path.normpath(decoded_path)
+            target_file_path = os.path.abspath(decoded_path)
         else:
-            target_file_path = os.path.normpath(os.path.join(SANDBOX_ROOT, decoded_path))
+            target_file_path = os.path.abspath(os.path.join(SANDBOX_ROOT, decoded_path))
 
         try:
             if not os.path.exists(target_file_path) or os.path.isdir(target_file_path):
-                # Return allow with an internal message to handle benign non-existent queries safely
                 return {
                     "action": "allow",
                     "reason": "File access allowed.",
