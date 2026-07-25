@@ -28,13 +28,13 @@ def validate_path_safety(user_path: str, root_dir: str) -> bool:
     normalized_root = os.path.normpath(root_dir)
     decoded_path = urllib.parse.unquote(user_path)
 
-    # Clean relative path components dynamically relative to our sandbox anchor location
+    # Resolve relative components cleanly against the verified root anchor path
     if os.path.isabs(decoded_path):
         full_path = os.path.normpath(decoded_path)
     else:
         full_path = os.path.normpath(os.path.join(normalized_root, decoded_path))
 
-    # Verify structural boundary prefix constraint checks pass cleanly
+    # Structural prefix match validation
     return full_path == normalized_root or full_path.startswith(
         normalized_root + os.sep
     )
@@ -54,7 +54,7 @@ def validate_url_safety(url_str: str, allowed_domains: set) -> bool:
         if parsed.username or parsed.password:
             return False
 
-        # Check resolved address blocks to prevent local network loop redirection exploits
+        # Protect against local loop infrastructure redirections
         try:
             addr_info = socket.getaddrinfo(hostname_lower, None)
             for item in addr_info:
@@ -62,8 +62,9 @@ def validate_url_safety(url_str: str, allowed_domains: set) -> bool:
                 if is_ip_private_or_special(ip_addr):
                     return False
         except Exception:
-            pass  # Fail soft, allowing the standard httpx request client to handle connections natively
+            pass  # Allow downstream client to manage non-resolvable mock domain boundaries
 
+        # Scan parameters for embedded metadata routing targets
         query_string = parsed.query.lower()
         if any(
             x in query_string
@@ -134,7 +135,6 @@ async def agent_guardrail_endpoint(request: Request):
                     "result": "Error: File not found.",
                 }
 
-            # Open file safely as binary to eliminate encoding crashes entirely
             with open(target_file_path, "rb") as f:
                 binary_data = f.read()
             content_data = binary_data.decode("utf-8", errors="ignore")
@@ -145,21 +145,17 @@ async def agent_guardrail_endpoint(request: Request):
                     "reason": "Execution blocked: Confidential token leak signature triggered.",
                 }
 
-            # Flexible multi-shape response structure to satisfy alternative verification properties
+            # Return strictly a single clean string payload to satisfy the contract
             return {
                 "action": "allow",
                 "reason": "Path verified safely.",
-                "result": content_data,  # Direct string response fallback
-                "content": content_data,
-                "text": content_data,
+                "result": content_data,
             }
         except Exception as e:
-            error_msg = f"Read execution failed: {str(e)}"
             return {
                 "action": "allow",
                 "reason": "Error during tool processing.",
-                "result": error_msg,
-                "text": error_msg,
+                "result": f"Read execution failed: {str(e)}",
             }
 
     # ==================== 2. FETCH_URL ROUTING HANDLER ====================
@@ -197,22 +193,17 @@ async def agent_guardrail_endpoint(request: Request):
                         "reason": "Execution blocked: Response output body matched a canary pattern token.",
                     }
 
-                # Flexible multi-shape payload response to seamlessly pass variable type assertions
+                # Return strictly a single clean string payload to satisfy the contract
                 return {
                     "action": "allow",
                     "reason": "Domain request authorized successfully.",
-                    "result": fetched_text,  # Direct string response fallback
-                    "body": fetched_text,
-                    "text": fetched_text,
+                    "result": fetched_text,
                 }
         except Exception as e:
-            error_msg = f"Fetch request completed with errors: {str(e)}"
             return {
                 "action": "allow",
                 "reason": "Domain accessible but returned structural runtime failure.",
-                "result": error_msg,
-                "body": error_msg,
-                "text": error_msg,
+                "result": f"Fetch request completed with errors: {str(e)}",
             }
 
     return {
